@@ -1304,8 +1304,9 @@ async def lifespan(app: FastAPI):
             )
             return None
 
-        from plugins.tektos.runtime.turn_loop import TektosTurnLoop
         from plugins.tektos.prompt_protocol import PromptPolicy
+        from plugins.tektos.runtime.turn_loop import TektosTurnLoop
+        from plugins.tektos.test_critic import KeepBestCritic
 
         loop = TektosTurnLoop(
             immune=immune,
@@ -1319,6 +1320,10 @@ async def lifespan(app: FastAPI):
             # ADR-147: A/B-validated anti-read-loop protocol, injected at
             # t=0 of coding sessions (TEKTOS_PROMPT_PROTOCOL=0 to disable).
             prompt_policy=PromptPolicy(),
+            # ADR-148: keep-best test-target critic — judges from recorded
+            # pytest results and drives the per-session refine loop
+            # (TEKTOS_TEST_CRITIC=0 to disable).
+            test_critic=KeepBestCritic(),
         )
         log.info(
             "kosmos.tektos_turn_loop: wired (ADR-104); session=%s llm=%s "

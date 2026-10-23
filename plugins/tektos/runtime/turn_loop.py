@@ -102,6 +102,26 @@ class _PromptPolicyLike(Protocol):
     def context_for(self, session_id: str | None, prompt: str) -> str | None: ...
 
 
+class _TestCriticLike(Protocol):
+    """ADR-148: optional keep-best test-target critic (Tektos policy).
+
+    ``context_for`` is called before LLM inference (after the prompt
+    policy, so the refine block stacks onto the t=0 protocol); it returns
+    a test-targeted refinement block for a session whose previous turn's
+    recorded pytest result left tests failing, or ``None``.
+    ``record_results`` is called after the turn's tool outcomes, folding
+    the turn's sandbox pytest results into the session's keep-best state.
+    The concrete policy (``plugins/tektos/test_critic.KeepBestCritic``)
+    is injected by the composition root — the substrate must not import
+    it.
+    """
+
+    def context_for(self, session_id: str | None, prompt: str) -> str | None: ...
+    def record_results(
+        self, session_id: str | None, results: list
+    ) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallSpec:
     """Declarative tool call the runtime should attempt this turn.
@@ -187,6 +207,8 @@ class TektosTurnLoop:
         # ADR-147: anti-read-loop prompt protocol (Tektos policy, injected
         # at the composition root — the substrate never imports it).
         prompt_policy: _PromptPolicyLike | None = None,
+        # ADR-148: keep-best test-target critic (Tektos policy).
+        test_critic: _TestCriticLike | None = None,
     ) -> None:
         self._immune = immune
         self._loop_safety = loop_safety
@@ -197,6 +219,7 @@ class TektosTurnLoop:
         self._sandbox = sandbox
         self._resource = resource
         self._prompt_policy = prompt_policy
+        self._test_critic = test_critic
 
     async def run_turn(
         self,
@@ -343,6 +366,21 @@ class TektosTurnLoop:
                         "prompt_policy.context_for failed for "
                         "agent=%s session=%s; continuing without "
                         "protocol injection",
+                        agent_id,
+                        session_id,
+                    )
+            # ADR-148: keep-best test-target critic refine block. Stacks
+            # onto the protocol (both are plain text appends); a policy
+            # failure degrades to no-injection, like ADR-147.
+            if self._test_critic is not None:
+                try:
+                    refined = self._test_critic.context_for(session_id, prompt)
+                    if refined:
+                        prompt = f"{prompt}\n\n{refined}"
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "test_critic.context_for failed for agent=%s "
+                        "session=%s; continuing without refine block",
                         agent_id,
                         session_id,
                     )
@@ -520,6 +558,27 @@ class TektosTurnLoop:
                     if state.status == "repetition":
                         stop_reason = "loop_repetition"
                         break
+
+            # ADR-148: fold this turn's sandbox pytest results into the
+            # session's keep-best state (drives the next turn's refine
+            # block). Only the last pytest-bearing result counts.
+            if self._test_critic is not None:
+                sandbox_pairs = [
+                    (o.spec, o.sandbox_result)
+                    for o in outcomes
+                    if o.sandbox_result is not None
+                ]
+                try:
+                    self._test_critic.record_results(
+                        session_id, sandbox_pairs
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "test_critic.record_results failed for "
+                        "agent=%s session=%s; keep-best state unchanged",
+                        agent_id,
+                        session_id,
+                    )
 
             summary = await self._loop_safety.end_turn(handle)
         finally:

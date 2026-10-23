@@ -6375,3 +6375,40 @@ env switch, tiny-prompt guard) + substrate integration (protocol reaches
 `llm.generate` at t=0, no re-injection at t=1, non-coding/None-policy
 unchanged, policy failure degrades). Full `plugins/tektos/` suite green
 (exit 0, no F/E marks). Ruff clean.
+
+## 2026-10-23 21:30 EDT — ADR-148: keep-best test-target critic (Tektos policy port)
+
+Ports the A/B-validated commit0 keep-best test-target critic mechanics from
+openhands-benchmarks (parsel 0/0 → 39/207 (18.8%), Qwen3.8-27B @ :8090,
+temp 0.0 — judged from ACTUAL recorded pytest results, not agent claims)
+into the Tektos runtime, same substrate/policy shape as ADR-147:
+
+- **Policy** `plugins/tektos/test_critic.py` — `KeepBestCritic`:
+  `parse_pytest_result(spec, result)` judges each sandbox pytest run
+  ({passed, failed, total, collection_error, failing nodeids}); a failing
+  session gets a `<refinement>` block next turn (exact failing nodeids,
+  "Do NOT re-survey", capped at 60) or `<collection-repair>` on exit-4
+  (import breakage — the capped-run import-blowup failure mode). Each
+  distinct failure state fires exactly once per session; a transition to a
+  new state refires. `rank()` exposes monotonic keep-best scoring
+  (2.0 full pass / 1.0+ratio partial / 0.0 no signal) for later
+  multi-attempt orchestration. `TEKTOS_TEST_CRITIC=0` kill-switch;
+  exit-5 ("no tests ran") carries no signal.
+- **Substrate seam** `plugins/tektos/runtime/turn_loop.py` — new
+  `_TestCriticLike` Protocol (`context_for` / `record_results`) + optional
+  `test_critic` DI parameter (no policy import — ADR-007). `context_for`
+  stacks after the ADR-147 protocol injection before `llm.generate`;
+  `record_results` folds the turn's sandbox (spec, result) pairs after
+  tool execution. `None` = byte-identical ADR-104 behaviour; policy
+  exceptions log and degrade, never abort.
+- **Composition** `kernel/app.py` `_wire_tektos_turn_loop` passes
+  `test_critic=KeepBestCritic()` alongside `prompt_policy=PromptPolicy()`.
+
+**Verification:** 24 new behavioural tests
+(`plugins/tektos/test_test_critic.py`) — policy unit (parsing, judgment,
+keep-best monotonicity, refine/repair memoization + refire-on-transition,
+kill-switch) + substrate integration (sandbox pytest result lands in the
+critic, refine block reaches `llm.generate` on the next turn, full pass
+suppresses, no-critic unchanged, non-pytest ignored, policy failure
+degrades). Full `plugins/tektos/` suite green (exit 0, known opt-in skips
+only). Ruff clean.
