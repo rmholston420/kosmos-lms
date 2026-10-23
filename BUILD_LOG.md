@@ -6345,3 +6345,33 @@ consumer (terminal) **on top of** the discharged donor surface — these are new
 kernel capabilities surfaced to the UI, not donor-route restorations, so the donor
 tally does not move. The only ADR-141 edit is the `/ws/pty` row's consumer note
 (discharge was already P; the "no consumer" qualifier is now stale).
+
+## 2026-10-23 19:00 EDT — ADR-147: anti-read-loop prompt protocol (Tektos policy port)
+
+Ports the A/B-validated act-don't-loop protocol from the openhands-benchmarks
+commit0 harness (cookiecutter 50 → 135/371 passed, +85, on Qwen3.8-27B @ :8090,
+temp 0.0) into the Tektos runtime, following the governing layering rule:
+
+- **Policy** `plugins/tektos/prompt_protocol.py` — `PromptPolicy` carries the
+  payload verbatim (the A/B evidence is for those exact words). Coding-task
+  gating (keyword heuristic + 40-char min prompt), once-per-session memo
+  (t=0 injection only), `TEKTOS_PROMPT_PROTOCOL=0` kill-switch.
+- **Substrate seam** `plugins/tektos/runtime/turn_loop.py` — optional
+  `prompt_policy: _PromptPolicyLike | None` DI parameter (protocol type, no
+  policy import — ADR-007). Called in `run_turn` immediately before
+  `llm.generate`; policy exception degrades to no-injection, never aborts.
+  `None` policy = byte-identical ADR-104 behaviour.
+- **Composition** `kernel/app.py` `_wire_tektos_turn_loop` passes
+  `prompt_policy=PromptPolicy()` (composition root = the only place kernel
+  touches plugin policy).
+
+Rationale: `loop_safety.py` is reactive (detect after, force-stop); this is
+the prevention layer — defense in depth, not replacement. Zero prompt cost
+after t=0 (~450 chars injected once per coding session).
+
+**Verification:** 13 new behavioural tests
+(`plugins/tektos/test_prompt_protocol.py`) — policy unit (eligibility, memo,
+env switch, tiny-prompt guard) + substrate integration (protocol reaches
+`llm.generate` at t=0, no re-injection at t=1, non-coding/None-policy
+unchanged, policy failure degrades). Full `plugins/tektos/` suite green
+(exit 0, no F/E marks). Ruff clean.

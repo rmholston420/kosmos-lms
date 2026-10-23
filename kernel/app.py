@@ -1305,6 +1305,7 @@ async def lifespan(app: FastAPI):
             return None
 
         from plugins.tektos.runtime.turn_loop import TektosTurnLoop
+        from plugins.tektos.prompt_protocol import PromptPolicy
 
         loop = TektosTurnLoop(
             immune=immune,
@@ -1315,6 +1316,9 @@ async def lifespan(app: FastAPI):
             llm=registry.llm,
             sandbox=getattr(registry, "sandbox", None),
             resource=registry.resource,
+            # ADR-147: A/B-validated anti-read-loop protocol, injected at
+            # t=0 of coding sessions (TEKTOS_PROMPT_PROTOCOL=0 to disable).
+            prompt_policy=PromptPolicy(),
         )
         log.info(
             "kosmos.tektos_turn_loop: wired (ADR-104); session=%s llm=%s "

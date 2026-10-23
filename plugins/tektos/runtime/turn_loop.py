@@ -89,6 +89,19 @@ class _ResourcePortLike(Protocol):
     ) -> bool: ...
 
 
+class _PromptPolicyLike(Protocol):
+    """ADR-147: optional anti-read-loop policy (Tektos policy layer).
+
+    Called once per turn before LLM inference; returns protocol text to
+    append to the task prompt at t=0 of eligible (coding) sessions, or
+    ``None`` when no injection applies. The concrete policy
+    (``plugins/tektos/prompt_protocol.PromptPolicy``) is injected by the
+    composition root — the substrate must not import it.
+    """
+
+    def context_for(self, session_id: str | None, prompt: str) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallSpec:
     """Declarative tool call the runtime should attempt this turn.
@@ -171,6 +184,9 @@ class TektosTurnLoop:
         llm: _LLMPortLike | None = None,
         sandbox: _SandboxPortLike | None = None,
         resource: _ResourcePortLike | None = None,
+        # ADR-147: anti-read-loop prompt protocol (Tektos policy, injected
+        # at the composition root — the substrate never imports it).
+        prompt_policy: _PromptPolicyLike | None = None,
     ) -> None:
         self._immune = immune
         self._loop_safety = loop_safety
@@ -180,6 +196,7 @@ class TektosTurnLoop:
         self._llm = llm
         self._sandbox = sandbox
         self._resource = resource
+        self._prompt_policy = prompt_policy
 
     async def run_turn(
         self,
@@ -308,6 +325,27 @@ class TektosTurnLoop:
         summary: TurnSummary | None = None
 
         try:
+            # ADR-147: anti-read-loop protocol injection (t=0, coding
+            # sessions only; the policy memoizes per session). The prompt
+            # variable is reassigned locally — the caller's string is
+            # unaffected, and a policy failure degrades to no-injection.
+            if self._prompt_policy is not None:
+                try:
+                    injected = self._prompt_policy.context_for(
+                        session_id, prompt
+                    )
+                    if injected:
+                        prompt = (
+                            f"{prompt}\n\n{injected}"
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "prompt_policy.context_for failed for "
+                        "agent=%s session=%s; continuing without "
+                        "protocol injection",
+                        agent_id,
+                        session_id,
+                    )
             # ADR-104 D3: single non-streaming LLM inference (once per turn).
             if self._llm is not None:
                 start_ns = time.perf_counter_ns()
