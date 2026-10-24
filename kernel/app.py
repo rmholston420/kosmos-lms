@@ -1304,6 +1304,7 @@ async def lifespan(app: FastAPI):
             )
             return None
 
+        from plugins.tektos.condenser import PromptCondenser
         from plugins.tektos.prompt_protocol import PromptPolicy
         from plugins.tektos.runtime.turn_loop import TektosTurnLoop
         from plugins.tektos.test_critic import KeepBestCritic
@@ -1324,6 +1325,10 @@ async def lifespan(app: FastAPI):
             # pytest results and drives the per-session refine loop
             # (TEKTOS_TEST_CRITIC=0 to disable).
             test_critic=KeepBestCritic(),
+            # ADR-149: prompt condenser — donor conversation_compressor
+            # parity, wired live as a token-budget guard on the LLM path
+            # (TEKTOS_CONDENSER=0 to disable).
+            condenser=PromptCondenser(),
         )
         log.info(
             "kosmos.tektos_turn_loop: wired (ADR-104); session=%s llm=%s "

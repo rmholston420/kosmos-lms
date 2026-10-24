@@ -122,6 +122,22 @@ class _TestCriticLike(Protocol):
     ) -> None: ...
 
 
+class _CondenserLike(Protocol):
+    """ADR-149: optional prompt condenser (Tektos policy).
+
+    ``compress`` is called immediately before LLM inference, *after*
+    the ADR-147/148 prompt appends, so the whole prompt (including
+    injected blocks and any caller-injected history) is budget-checked
+    against the model's context window. Returns the compressed prompt,
+    or ``None`` when no compression is needed / the condenser is off.
+    The concrete policy (``plugins/tektos/condenser.PromptCondenser``)
+    is injected by the composition root — the substrate must not import
+    it.
+    """
+
+    def compress(self, prompt: str) -> str | None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallSpec:
     """Declarative tool call the runtime should attempt this turn.
@@ -209,6 +225,9 @@ class TektosTurnLoop:
         prompt_policy: _PromptPolicyLike | None = None,
         # ADR-148: keep-best test-target critic (Tektos policy).
         test_critic: _TestCriticLike | None = None,
+        # ADR-149: prompt condenser — token-budget guard on the LLM path
+        # (donor conversation_compressor parity, wired live).
+        condenser: _CondenserLike | None = None,
     ) -> None:
         self._immune = immune
         self._loop_safety = loop_safety
@@ -220,6 +239,7 @@ class TektosTurnLoop:
         self._resource = resource
         self._prompt_policy = prompt_policy
         self._test_critic = test_critic
+        self._condenser = condenser
 
     async def run_turn(
         self,
@@ -381,6 +401,33 @@ class TektosTurnLoop:
                     logger.exception(
                         "test_critic.context_for failed for agent=%s "
                         "session=%s; continuing without refine block",
+                        agent_id,
+                        session_id,
+                    )
+            # ADR-149: prompt condenser — token-budget guard. Runs
+            # AFTER the ADR-147/148 appends so the full prompt (including
+            # injected blocks and caller-injected history) is budget-
+            # checked before it hits the model's context window. A policy
+            # failure degrades to the uncompressed prompt, like ADR-147/148.
+            if self._condenser is not None:
+                try:
+                    compressed = self._condenser.compress(prompt)
+                    if compressed is not None:
+                        await self._publish_turn_event(
+                            "tektos.agent.turn.prompt_compressed",
+                            agent_id=agent_id,
+                            session_id=session_id,
+                            handle=handle,
+                            extra={
+                                "before_chars": len(prompt),
+                                "after_chars": len(compressed),
+                            },
+                        )
+                        prompt = compressed
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "condenser.compress failed for agent=%s "
+                        "session=%s; continuing uncompressed",
                         agent_id,
                         session_id,
                     )

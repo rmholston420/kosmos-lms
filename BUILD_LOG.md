@@ -6412,3 +6412,49 @@ critic, refine block reaches `llm.generate` on the next turn, full pass
 suppresses, no-critic unchanged, non-pytest ignored, policy failure
 degrades). Full `plugins/tektos/` suite green (exit 0, known opt-in skips
 only). Ruff clean.
+
+## 2026-10-23 20:17 EDT — ADR-149: prompt condenser (donor context-management parity)
+
+Ports the donor's (Tektos-Ultima :8020) context-management stack —
+`conversation_compressor.py` + `context_monitor.py` — into the kernel
+runtime as a LIVE token-budget guard on the LLM path. Audit found the
+donor's `ConversationCompressor` had ZERO callers (dead code) and the
+ported `run_turn` had no token guard at all while ADR-147/148 append to
+the prompt every turn (unbounded growth toward the 98,304-token slot
+wall). Per the governing constraint, the donor's effective function
+(token-budget guard) now has a wired referent and its algorithm is
+preserved, not dropped.
+
+- **Policy** `plugins/tektos/condenser.py`: `PromptCondenser` —
+  donor token estimation (4 chars ≈ 1 token), line-based compression:
+  keeps the recent 30k-token window verbatim (tail-first), summarizes
+  the older leading portion with preserve-first extraction (decisions,
+  code, errors, constraints) into an `[older context: …]` header.
+  No-LLM (deterministic, free, like the donor). Hard guarantee
+  `estimate_tokens(result) <= max_prompt_tokens` via two-stage safety
+  fallback + marker-reserving emergency trim. Defaults
+  `max_prompt_tokens=70_000` (mirrors harness
+  `--condenser-max-tokens 70000`, ~28k margin under the slot wall),
+  `recent_tokens=30_000` (donor default). Env kill-switch
+  `TEKTOS_CONDENSER=0`.
+- **Substrate** `plugins/tektos/runtime/turn_loop.py`: `_CondenserLike`
+  Protocol + optional `condenser` DI param. `compress(prompt)` fires
+  AFTER the ADR-147 protocol and ADR-148 critic appends, immediately
+  before `llm.generate` — guards the actual prompt that leaves the
+  process. Successful compression publishes one
+  `tektos.context.compressed` SSE event (before/after chars). Policy
+  failures degrade to no-compression, never abort (ADR-007: substrate
+  never imports policy).
+- **Composition** `kernel/app.py` `_wire_tektos_turn_loop` passes
+  `condenser=PromptCondenser()` alongside `prompt_policy` and
+  `test_critic`.
+
+**Verification:** 24 new behavioural tests
+(`plugins/tektos/test_condenser.py`) — estimator, pass-through
+(incl. env kill-switch), compression (recent tail verbatim, older
+summarized with preserved fragments, always fits budget,
+deterministic), safety fallback (detail-drop + marker-reserving trim),
+substrate integration (over-budget prompt reaches `llm.generate`
+compressed, under-budget unchanged, failure degrades, event published
+once). Full `plugins/tektos/` suite green (exit 0, known opt-in skips
+only). Ruff clean.
