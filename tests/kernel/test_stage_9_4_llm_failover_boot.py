@@ -20,6 +20,7 @@ import pytest
 
 from adapters.llm.failover import FailoverLLMAdapter
 from adapters.llm.llama_swap import LlamaSwapAdapter
+from adapters.llm.truncation_heal import TruncationHealLLMAdapter
 from ports.llm import LLMPort
 
 # ADR-116 D2 / ADR-132 env values (verified live against the :8090 and
@@ -42,16 +43,24 @@ def _clear_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
-def _sub_adapters(llm: FailoverLLMAdapter) -> tuple[LlamaSwapAdapter, LlamaSwapAdapter]:
+def _sub_adapters(llm: TruncationHealLLMAdapter) -> tuple[LlamaSwapAdapter, LlamaSwapAdapter]:
     """isinstance-narrow the sub-adapters to their concrete classes.
 
     Doubles as an assertion: the kernel must wire the *exact* transports
     (LlamaSwap primary, LlamaSwap CPU fallback) — not a stand-in, and not
     the retired Ollama fallback.
+
+    ADR-150 (2026-10-25): the outermost composite is the
+    TruncationHealLLMAdapter (continuation retry on ``finish_reason:
+    "length"``). Unwrap one layer to reach the ADR-116 FailoverLLMAdapter
+    whose ``_primary`` / ``_fallback`` lanes this helper inspects.
     """
-    assert isinstance(llm, FailoverLLMAdapter)
+    assert isinstance(llm, TruncationHealLLMAdapter)
     assert isinstance(llm, LLMPort), "composite must satisfy LLMPort at runtime"
-    primary, fallback = llm._primary, llm._fallback
+    failover = llm._inner
+    assert isinstance(failover, FailoverLLMAdapter)
+    assert isinstance(failover, LLMPort)
+    primary, fallback = failover._primary, failover._fallback
     assert isinstance(primary, LlamaSwapAdapter)
     assert isinstance(fallback, LlamaSwapAdapter)
     return primary, fallback

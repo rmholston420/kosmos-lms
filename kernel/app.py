@@ -539,11 +539,18 @@ def _build_llm_adapter():
     Module-level (not a lifespan closure) so the ADR-116 D4 kernel test can
     drive it directly with monkeypatched env, no live servers, no
     full-lifespan boot.
+
+    ADR-150 (2026-10-25): the FailoverLLMAdapter is wrapped in
+    TruncationHealLLMAdapter — the outermost composite. Failover handles
+    backend-down; the heal handles backend-up-but-cut-off (finish_reason
+    "length" at max_tokens) by re-prompting with the partial + a
+    continuation instruction. Kill switch: KOSMOS_TRUNCATION_HEAL=0.
     """
     import os
 
     from adapters.llm.failover import FailoverLLMAdapter
     from adapters.llm.llama_swap import LlamaSwapAdapter
+    from adapters.llm.truncation_heal import TruncationHealLLMAdapter
 
     fallback_base = (
         os.environ.get("KOSMOS_LLM_FALLBACK_BASE_URL")
@@ -552,10 +559,11 @@ def _build_llm_adapter():
     fallback_model = (
         os.environ.get("KOSMOS_LLM_FALLBACK_MODEL") or "granite4.1-8b-instruct"
     )
-    return FailoverLLMAdapter(
+    failover = FailoverLLMAdapter(
         LlamaSwapAdapter(),
         LlamaSwapAdapter(base_url=fallback_base, default_model=fallback_model),
     )
+    return TruncationHealLLMAdapter(failover)
 
 
 @asynccontextmanager
